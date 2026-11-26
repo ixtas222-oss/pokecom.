@@ -41,7 +41,7 @@ jobs:
           test -f source/PokeCam/gradlew
           chmod +x source/PokeCam/gradlew
 
-      - name: Aplicar saturación intensa a los colores
+      - name: Aplicar saturación, efecto de obturador y zoom moderado
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -49,20 +49,60 @@ jobs:
           p = Path("source/PokeCam/app/src/main/java/com/sandtrux/pokecam/MainActivity.kt")
           s = p.read_text()
 
+          old_panel = (
+              "root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(16)) })\n"
+              "        setContentView(root)"
+          )
+          new_panel = (
+              "root.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(16)) })\n"
+              "        shutterOverlay = View(this).apply {\n"
+              "            setBackgroundColor(Color.BLACK)\n"
+              "            visibility = View.GONE\n"
+              "            alpha = 1f\n"
+              "            elevation = dp(40).toFloat()\n"
+              "        }\n"
+              "        root.addView(shutterOverlay, FrameLayout.LayoutParams(-1, -1))\n"
+              "        setContentView(root)"
+          )
+          shutter_function = (
+              "    private fun showShutterEffect() {\n"
+              "        if (!::shutterOverlay.isInitialized) return\n"
+              "        shutterOverlay.animate().cancel()\n"
+              "        shutterOverlay.alpha = 1f\n"
+              "        shutterOverlay.visibility = View.VISIBLE\n"
+              "        shutterOverlay.postDelayed({\n"
+              "            if (isFinishing || isDestroyed) return@postDelayed\n"
+              "            shutterOverlay.animate()\n"
+              "                .alpha(0f)\n"
+              "                .setDuration(380)\n"
+              "                .withEndAction {\n"
+              "                    shutterOverlay.visibility = View.GONE\n"
+              "                    shutterOverlay.alpha = 1f\n"
+              "                }\n"
+              "                .start()\n"
+              "        }, 120)\n"
+              "    }\n\n"
+              "    private fun takePhoto() {"
+          )
+
           cambios = [
-              ("private var selectedStyle = Style.NATURAL",
-               "private var selectedStyle = Style.SATURADO"),
-              ("private var enhancement = 45",
-               "private var enhancement = 100"),
-              ('VIVO("Vivo", 1.22f, 1.07f, 0f)',
-               'SATURADO("Saturado", 2.50f, 1.0f, 0f)'),
-              ("val lift = ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount",
-               "val lift = if (style == Style.SATURADO) 0f else ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount")
+              ("import android.view.Gravity\n", "import android.view.Gravity\nimport android.view.View\n"),
+              ("private var selectedStyle = Style.NATURAL", "private var selectedStyle = Style.SATURADO"),
+              ("private var enhancement = 45", "private var enhancement = 100"),
+              ("private var currentZoom = 1f", "private var currentZoom = 1f\n    private lateinit var shutterOverlay: View"),
+              ('VIVO("Vivo", 1.22f, 1.07f, 0f)', 'SATURADO("Saturado", 2.50f, 1.0f, 0f)'),
+              ('text = "Zoom 1.0×"', 'text = "Zoom 1.0× · máximo 2×"'),
+              ("val maxZoom = camera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 1f", "val maxZoom = min(camera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 1f, 2f)"),
+              ('zoomLabel.text = "Zoom %.1f×".format(Locale.US, ratio)', 'zoomLabel.text = "Zoom %.1f× · máximo 2×".format(Locale.US, ratio)'),
+              (old_panel, new_panel),
+              ("    private fun takePhoto() {", shutter_function),
+              ('showStatus("Aplicando color y guardando…")\n        capture.takePicture(cameraExecutor, object : ImageCapture.OnImageCapturedCallback() {', 'showStatus("Aplicando color y guardando…")\n        showShutterEffect()\n        capture.takePicture(cameraExecutor, object : ImageCapture.OnImageCapturedCallback() {'),
+              ("val lift = ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount", "val lift = if (style == Style.SATURADO) 0f else ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount")
           ]
 
           for antes, despues in cambios:
-              if antes not in s:
-                  raise SystemExit(f"No encontré el texto esperado: {antes}")
+              if s.count(antes) != 1:
+                  raise SystemExit(f"No encontré exactamente una vez el texto esperado: {antes}")
               s = s.replace(antes, despues, 1)
 
           p.write_text(s)
