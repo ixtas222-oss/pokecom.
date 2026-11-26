@@ -41,7 +41,7 @@ jobs:
           test -f source/PokeCam/gradlew
           chmod +x source/PokeCam/gradlew
 
-      - name: Aplicar saturación de color
+      - name: Aplicar saturación intensa a los colores
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -55,7 +55,7 @@ jobs:
               ("private var enhancement = 45",
                "private var enhancement = 100"),
               ('VIVO("Vivo", 1.22f, 1.07f, 0f)',
-               'SATURADO("Saturado", 1.80f, 1.0f, 0f)'),
+               'SATURADO("Saturado", 2.50f, 1.0f, 0f)'),
               ("val lift = ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount",
                "val lift = if (style == Style.SATURADO) 0f else ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount")
           ]
