@@ -41,6 +41,33 @@ jobs:
           test -f source/PokeCam/gradlew
           chmod +x source/PokeCam/gradlew
 
+      - name: Aplicar saturación de color
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("source/PokeCam/app/src/main/java/com/sandtrux/pokecam/MainActivity.kt")
+          s = p.read_text()
+
+          cambios = [
+              ("private var selectedStyle = Style.NATURAL",
+               "private var selectedStyle = Style.SATURADO"),
+              ("private var enhancement = 45",
+               "private var enhancement = 100"),
+              ('VIVO("Vivo", 1.22f, 1.07f, 0f)',
+               'SATURADO("Saturado", 1.80f, 1.0f, 0f)'),
+              ("val lift = ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount",
+               "val lift = if (style == Style.SATURADO) 0f else ((128.0 - average) * 0.12).coerceIn(-8.0, 10.0).toFloat() * amount")
+          ]
+
+          for antes, despues in cambios:
+              if antes not in s:
+                  raise SystemExit(f"No encontré el texto esperado: {antes}")
+              s = s.replace(antes, despues, 1)
+
+          p.write_text(s)
+          PY
+
       - name: Ajustar compatibilidad de Java y Kotlin
         run: |
           python3 - <<'PY'
