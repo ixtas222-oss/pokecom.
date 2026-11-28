@@ -41,7 +41,7 @@ jobs:
           test -f source/PokeCam/gradlew
           chmod +x source/PokeCam/gradlew
 
-      - name: Crear interfaz de cámara con vista previa de color en vivo
+      - name: Crear cámara con modos combinables y control de reflejos
         run: |
           cat > source/PokeCam/app/src/main/java/com/sandtrux/pokecam/MainActivity.kt <<'KOTLIN'
           package com.sandtrux.pokecam
@@ -57,6 +57,7 @@ jobs:
           import android.graphics.ColorMatrixColorFilter
           import android.graphics.Matrix
           import android.graphics.RenderEffect
+          import android.graphics.RuntimeShader
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -100,15 +101,25 @@ jobs:
               private var camera: Camera? = null
               private var cameraProvider: ProcessCameraProvider? = null
               private var isFrontCamera = false
+              private var currentZoom = 1f
               private var saturation = 2.5f
-              private var warmMode = false
+              private var highlightReduction = 0f
               private var lastPhoto: Uri? = null
 
               private enum class Mode(val label: String) {
                   NATURAL("Natural"), SATURADO("Saturado"), CALIDO("Cálido")
               }
 
-              private var selectedMode = Mode.SATURADO
+              private data class ColorSettings(
+                  val saturation: Float,
+                  val contrast: Float,
+                  val redWarmth: Float,
+                  val greenWarmth: Float,
+                  val blueWarmth: Float,
+                  val highlightReduction: Float
+              )
+
+              private val selectedModes = mutableSetOf(Mode.SATURADO)
 
               private val permissionLauncher =
                   registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -178,27 +189,50 @@ jobs:
                   drawer.addView(modeRow, LinearLayout.LayoutParams(-1, dp(44)))
 
                   saturationLabel = TextView(this).apply {
-                      text = "Saturación 100%"
+                      text = "Intensidad de saturación 100%"
                       setTextColor(Color.WHITE)
                       textSize = 13f
                       gravity = Gravity.CENTER
                   }
                   drawer.addView(saturationLabel, LinearLayout.LayoutParams(-1, dp(24)))
 
-                  val saturationBar = SeekBar(this).apply {
+                  val satBar = SeekBar(this).apply {
                       max = 100
                       progress = 100
                       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                           override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                               saturation = 1f + progress / 100f * 1.5f
-                              saturationLabel.text = "Saturación $progress%"
+                              saturationLabel.text = "Intensidad de saturación $progress%"
                               updatePreviewEffect()
                           }
                           override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                           override fun onStopTrackingTouch(seekBar: SeekBar?) {}
                       })
                   }
-                  drawer.addView(saturationBar, LinearLayout.LayoutParams(-1, dp(34)))
+                  drawer.addView(satBar, LinearLayout.LayoutParams(-1, dp(34)))
+
+                  val highlightLabel = TextView(this).apply {
+                      text = "Bajar reflejos 0%"
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                      gravity = Gravity.CENTER
+                  }
+                  drawer.addView(highlightLabel, LinearLayout.LayoutParams(-1, dp(24)))
+
+                  val highlightBar = SeekBar(this).apply {
+                      max = 100
+                      progress = 0
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                              highlightReduction = progress / 100f
+                              highlightLabel.text = "Bajar reflejos $progress%"
+                              updatePreviewEffect()
+                          }
+                          override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                          override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                      })
+                  }
+                  drawer.addView(highlightBar, LinearLayout.LayoutParams(-1, dp(34)))
 
                   zoomLabel = TextView(this).apply {
                       text = "Zoom 1.0× · máximo 2×"
@@ -216,6 +250,7 @@ jobs:
                               val deviceMax = camera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 1f
                               val maxZoom = min(deviceMax, 2f)
                               val ratio = 1f + (maxZoom - 1f) * progress / 100f
+                              currentZoom = ratio
                               camera?.cameraControl?.setZoomRatio(ratio)
                               zoomLabel.text = "Zoom %.1f× · máximo 2×".format(Locale.US, ratio)
                           }
@@ -313,17 +348,7 @@ jobs:
               }
 
               private fun setMode(mode: Mode) {
-                  selectedMode = mode
-                  warmMode = mode == Mode.CALIDO
-                  val progress = when (mode) {
-                      Mode.NATURAL -> 0
-                      Mode.SATURADO -> 100
-                      Mode.CALIDO -> 60
-                  }
-                  saturation = 1f + progress / 100f * 1.5f
-                  saturationLabel.text = "Saturación $progress%"
-                  val bar = drawer.getChildAt(2) as SeekBar
-                  if (bar.progress != progress) bar.progress = progress
+                  if (!selectedModes.add(mode)) selectedModes.remove(mode)
                   updateModeButtons()
                   updatePreviewEffect()
               }
@@ -333,25 +358,52 @@ jobs:
                   val row = drawer.getChildAt(0) as? LinearLayout ?: return
                   for (i in 0 until row.childCount) {
                       val button = row.getChildAt(i) as Button
+                      val selected = button.tag in selectedModes
                       button.background = rounded(
-                          if (button.tag == selectedMode) 0xFFB77724.toInt() else 0xCC303238.toInt(),
+                          if (selected) 0xFFB77724.toInt() else 0xCC303238.toInt(),
                           18
                       )
                   }
               }
 
+              private fun currentColorSettings(): ColorSettings {
+                  var sat = 1f
+                  var contrast = 1f
+                  var redWarmth = 0f
+                  var greenWarmth = 0f
+                  var blueWarmth = 0f
+                  if (Mode.NATURAL in selectedModes) {
+                      sat *= 1.08f
+                      contrast *= 1.04f
+                  }
+                  if (Mode.SATURADO in selectedModes) sat *= saturation
+                  if (Mode.CALIDO in selectedModes) {
+                      sat *= 1.06f
+                      redWarmth += 7f
+                      greenWarmth += 2f
+                      blueWarmth -= 4f
+                  }
+                  return ColorSettings(sat, contrast, redWarmth, greenWarmth, blueWarmth, highlightReduction)
+              }
+
               private fun updatePreviewEffect() {
-                  if (Build.VERSION.SDK_INT >= 31 && ::previewView.isInitialized) {
-                      val colorMatrix = ColorMatrix().apply { setSaturation(saturation) }
-                      if (warmMode) {
-                          val warmth = ColorMatrix(floatArrayOf(
-                              1.04f, 0f, 0f, 0f, 5f,
-                              0f, 1.01f, 0f, 0f, 1f,
-                              0f, 0f, 0.94f, 0f, -3f,
-                              0f, 0f, 0f, 1f, 0f
-                          ))
-                          colorMatrix.postConcat(warmth)
+                  if (!::previewView.isInitialized) return
+                  val settings = currentColorSettings()
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      try {
+                          val shader = RuntimeShader(PREVIEW_SHADER)
+                          shader.setFloatUniform("saturation", settings.saturation)
+                          shader.setFloatUniform("contrast", settings.contrast)
+                          shader.setFloatUniform("redWarmth", settings.redWarmth / 255f)
+                          shader.setFloatUniform("greenWarmth", settings.greenWarmth / 255f)
+                          shader.setFloatUniform("blueWarmth", settings.blueWarmth / 255f)
+                          shader.setFloatUniform("highlightReduction", settings.highlightReduction)
+                          previewView.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "input"))
+                      } catch (_: Exception) {
+                          previewView.setRenderEffect(null)
                       }
+                  } else if (Build.VERSION.SDK_INT >= 31) {
+                      val colorMatrix = ColorMatrix().apply { setSaturation(settings.saturation) }
                       previewView.setRenderEffect(
                           RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(colorMatrix))
                       )
@@ -389,6 +441,7 @@ jobs:
                           .build()
                       provider.unbindAll()
                       camera = provider.bindToLifecycle(this, selector, preview, imageCapture)
+                      currentZoom = 1f
                       camera?.cameraControl?.setZoomRatio(1f)
                   } catch (_: Exception) {
                       Toast.makeText(this, "Error al cambiar de cámara.", Toast.LENGTH_LONG).show()
@@ -433,6 +486,7 @@ jobs:
                       return
                   }
                   flashScreen()
+                  val photoSettings = currentColorSettings()
                   capture.takePicture(cameraExecutor, object : ImageCapture.OnImageCapturedCallback() {
                       override fun onCaptureSuccess(image: ImageProxy) {
                           var bitmap: Bitmap? = null
@@ -462,7 +516,7 @@ jobs:
                                           ?: throw IllegalStateException("No se pudo girar la foto")
                               }
 
-                              enhance(bitmap!!)
+                              enhance(bitmap!!, photoSettings)
                               val uri = saveImage(bitmap!!)
                               runOnUiThread {
                                   if (uri != null) {
@@ -499,9 +553,10 @@ jobs:
                   })
               }
 
-              private fun enhance(bitmap: Bitmap) {
-                  val sat = saturation
-                  val warm = warmMode
+              private fun enhance(bitmap: Bitmap, settings: ColorSettings) {
+                  val sat = settings.saturation
+                  val contrast = settings.contrast
+                  val contrastOffset = 128f * (1f - contrast)
                   val row = IntArray(bitmap.width)
                   for (y in 0 until bitmap.height) {
                       bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
@@ -511,19 +566,28 @@ jobs:
                           val g = Color.green(color).toFloat()
                           val b = Color.blue(color).toFloat()
                           val gray = 0.213f * r + 0.715f * g + 0.072f * b
-                          var nr = gray + (r - gray) * sat
-                          var ng = gray + (g - gray) * sat
-                          var nb = gray + (b - gray) * sat
-                          if (warm) {
-                              nr += 5f
-                              ng += 1f
-                              nb -= 3f
-                          }
+
+                          val nr = (gray + (r - gray) * sat) * contrast + contrastOffset + settings.redWarmth
+                          val ng = (gray + (g - gray) * sat) * contrast + contrastOffset + settings.greenWarmth
+                          var nb = (gray + (b - gray) * sat) * contrast + contrastOffset + settings.blueWarmth
+
+                          // Reduce only strong highlights; midtones and shadows stay nearly unchanged.
+                          val peak = (0.2126f * nr + 0.7152f * ng + 0.0722f * nb).coerceIn(0f, 255f)
+                          val highlightMask = ((peak - 150f) / 95f).coerceIn(0f, 1f)
+                          val smoothMask = highlightMask * highlightMask * (3f - 2f * highlightMask)
+                          val compressedPeak = peak -
+                              (peak - 178f).coerceAtLeast(0f) * settings.highlightReduction * smoothMask * 0.78f
+                          val scale = if (peak > 0.01f) compressedPeak / peak else 1f
+
+                          val adjustedRed = (nr * scale).toInt().coerceIn(0, 255)
+                          val adjustedGreen = (ng * scale).toInt().coerceIn(0, 255)
+                          val adjustedBlue = (nb * scale).toInt().coerceIn(0, 255)
+
                           row[x] = Color.argb(
                               Color.alpha(color),
-                              nr.toInt().coerceIn(0, 255),
-                              ng.toInt().coerceIn(0, 255),
-                              nb.toInt().coerceIn(0, 255)
+                              adjustedRed,
+                              adjustedGreen,
+                              adjustedBlue
                           )
                       }
                       bitmap.setPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
@@ -575,6 +639,33 @@ jobs:
                   }
               }
 
+              private companion object {
+                  const val PREVIEW_SHADER = """
+                      uniform shader input;
+                      uniform float saturation;
+                      uniform float contrast;
+                      uniform float redWarmth;
+                      uniform float greenWarmth;
+                      uniform float blueWarmth;
+                      uniform float highlightReduction;
+
+                      half4 main(float2 p) {
+                          half4 color = input.eval(p);
+                          float3 rgb = float3(color.r, color.g, color.b);
+                          float gray = dot(rgb, float3(0.213, 0.715, 0.072));
+                          rgb = float3(gray) + (rgb - float3(gray)) * saturation;
+                          rgb = (rgb - float3(0.5)) * contrast + float3(0.5);
+                          rgb += float3(redWarmth, greenWarmth, blueWarmth);
+                          float lum = dot(rgb, float3(0.213, 0.715, 0.072));
+                          float mask = smoothstep(0.59, 0.96, lum);
+                          float target = 0.70;
+                          float compressedLum = lum - max(lum - target, 0.0) * highlightReduction * mask * 0.78;
+                          rgb *= compressedLum / max(lum, 0.001);
+                          return half4(clamp(rgb, 0.0, 1.0), color.a);
+                      }
+                  """
+              }
+
               private fun dp(value: Int): Int =
                   (value * resources.displayMetrics.density).toInt()
 
@@ -592,6 +683,7 @@ jobs:
 
           p = Path("source/PokeCam/app/build.gradle.kts")
           s = p.read_text()
+
           if "compileOptions {" not in s:
               block = """    compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
